@@ -996,9 +996,12 @@ export function readRecord(
       // Zero is a valid timestamp16: the low 16 bits of the full timestamp
       // pass through it every 65536 seconds.
       typeof fields.timestamp16 === 'number'
-      && decoderState.monitoringTimestamp !== undefined
+      && (decoderState.monitoringTimestamp ?? decoderState.lastTimestamp) !== undefined
       && !fields.timestamp
     ) {
+      // Before the first monitoring message with a full timestamp, count from
+      // the last full timestamp of any message (monitoring_info, usually).
+      decoderState.monitoringTimestamp ??= decoderState.lastTimestamp as number
       decoderState.monitoringTimestamp
         += (fields.timestamp16 - (decoderState.monitoringTimestamp & 0xFFFF)) & 0xFFFF
       fields.timestamp = new Date(

@@ -81,3 +81,66 @@ describe('monitoring timestamp16', () => {
     ).toEqual([0, undefined, 16])
   })
 })
+
+describe('monitoring timestamp16 before the first full monitoring timestamp', () => {
+  it('counts from the last full timestamp of another message', async () => {
+    const reference = 0x4000FFF0
+    const encoder = new FitEncoder()
+    encoder.writeMessage(0, [
+      { number: 0, size: 1, baseType: FitBaseType.Enum, value: 32 },
+    ])
+    // monitoring_info carries the only full timestamp so far
+    encoder.writeMessage(
+      103,
+      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: reference }],
+      1,
+    )
+    for (const timestamp16 of [0xFFFA, 0x0000]) {
+      encoder.writeMessage(
+        55,
+        [
+          { number: 26, size: 2, baseType: FitBaseType.Uint16, value: timestamp16 },
+          { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
+        ],
+        2,
+      )
+    }
+    // then monitoring's own full timestamp takes over
+    encoder.writeMessage(
+      55,
+      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: reference + 100 }],
+      3,
+    )
+    encoder.writeMessage(
+      55,
+      [
+        { number: 26, size: 2, baseType: FitBaseType.Uint16, value: 0x0060 },
+        { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
+      ],
+      2,
+    )
+    const parsed = await new FitParser({ force: false, strict: true }).parseAsync(
+      encoder.close().buffer,
+    )
+
+    expect(
+      (parsed.monitors ?? []).map(message => secondsAfter(reference, message.timestamp)),
+    ).toEqual([10, 16, 100, 112])
+  })
+
+  it('still gives no timestamp when the file has no full timestamp at all', async () => {
+    const encoder = new FitEncoder()
+    encoder.writeMessage(
+      55,
+      [
+        { number: 26, size: 2, baseType: FitBaseType.Uint16, value: 0x0010 },
+        { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
+      ],
+    )
+    const parsed = await new FitParser({ force: false, strict: true }).parseAsync(
+      encoder.close().buffer,
+    )
+
+    expect(parsed.monitors?.[0]?.timestamp).toBeUndefined()
+  })
+})
