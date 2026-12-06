@@ -993,7 +993,9 @@ export function readRecord(
       fields.timestamp = new Date(rawTimestamp * 1000 + GarminTimeOffset)
     }
     else if (
-      fields.timestamp16
+      // Zero is a valid timestamp16: the low 16 bits of the full timestamp
+      // pass through it every 65536 seconds.
+      typeof fields.timestamp16 === 'number'
       && decoderState.monitoringTimestamp !== undefined
       && !fields.timestamp
     ) {
