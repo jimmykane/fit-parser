@@ -1,5 +1,12 @@
 # Change Log
 
+## 6.2.11 - 2026-12-06
+
+### Fixed
+
+- Reconstruct the full timestamp when a FIT monitoring sample has a valid
+  `timestamp16` value of `0` at rollover.
+
 ## 6.2.10 - 2026-11-17
 
 ### Documentation
