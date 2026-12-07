@@ -12,6 +12,8 @@ import { getFitBaseTypeId } from './raw-message-reader.js'
 const CompressedLocalMsgNumMask = 0x60 as const
 const CompressedHeaderMask = 0x80 as const
 const CompressedTimestampMask = 0x1F as const
+const MonitoringTimestampMask = 0xFFFF as const
+const MonitoringTimestampPeriod = MonitoringTimestampMask + 1
 const GarminTimeOffset = 631065600000 as const
 
 interface FormatTypeMetadata {
@@ -39,9 +41,17 @@ export interface DeveloperFieldDefinition {
   resolvedFrom?: unknown
 }
 
+type EarlyMonitoringTime = number | {
+  reference: number
+  seconds: number
+  sample: { timestamp?: Date }
+}
+
 export interface DecoderState {
   lastTimestamp?: number
   monitoringTimestamp?: number
+  monitoringInfoTimestamp?: number
+  earlyMonitoringTimes?: EarlyMonitoringTime[]
 }
 
 export interface RawDeveloperFieldValue {
@@ -568,6 +578,31 @@ function recordError(message: string, byteOffset: number, recordHeader?: number)
   })
 }
 
+function advanceMonitoringTimestamp(reference: number, timestamp16: number): number {
+  return reference + ((timestamp16 - (reference & MonitoringTimestampMask)) & MonitoringTimestampMask)
+}
+
+function recoverEarlyMonitoringTimestamps(times: EarlyMonitoringTime[], upperBound: number): void {
+  let previous = -Infinity
+  for (const time of times) {
+    const seconds = typeof time === 'number' ? time : time.seconds
+    if (
+      seconds < previous
+      || seconds > upperBound
+      || (typeof time !== 'number' && upperBound - time.reference >= MonitoringTimestampPeriod)
+    ) {
+      return
+    }
+    previous = seconds
+  }
+
+  for (const time of times) {
+    if (typeof time !== 'number') {
+      time.sample.timestamp = new Date(time.seconds * 1000 + GarminTimeOffset)
+    }
+  }
+}
+
 export function readRecord(
   blob: Uint8Array,
   messageTypes: MessageTypeDefinition[],
@@ -980,33 +1015,70 @@ export function readRecord(
     ] = fields
   }
 
-  if (message.name === 'monitoring') {
+  const isMonitoring = message.name === 'monitoring'
+  const canCollectEarlyMonitoringTimes = decoderState.monitoringTimestamp === undefined
+    && !options.rawMessagesOnly
+  if (isMonitoring || (canCollectEarlyMonitoringTimes && message.name === 'monitoring_info')) {
     const timestampFieldIndex = messageType.fieldDefs.findIndex(
       fieldDefinition => fieldDefinition.fDefNo === 253,
     )
-    const rawTimestamp = timestampFieldIndex >= 0
-      ? rawData[timestampFieldIndex]
-      : InvalidFieldData
+    const rawTimestamp = rawData[timestampFieldIndex]
+    const timestampDefinition = messageType.fieldDefs[timestampFieldIndex]
+    const isNativeFullTimestamp = timestampDefinition?.rawType === 'uint32'
+      && timestampDefinition.size === 4
 
-    if (rawTimestamp !== InvalidFieldData && typeof rawTimestamp === 'number') {
-      decoderState.monitoringTimestamp = rawTimestamp
-      fields.timestamp = new Date(rawTimestamp * 1000 + GarminTimeOffset)
+    if (typeof rawTimestamp === 'number') {
+      if (isMonitoring) {
+        // The later native timestamp bounds the early samples. A window shorter
+        // than one rollover gives each short timestamp at most one possible time.
+        if (isNativeFullTimestamp && decoderState.earlyMonitoringTimes) {
+          recoverEarlyMonitoringTimestamps(decoderState.earlyMonitoringTimes, rawTimestamp)
+        }
+        decoderState.earlyMonitoringTimes = undefined
+        decoderState.monitoringInfoTimestamp = undefined
+        decoderState.monitoringTimestamp = rawTimestamp
+        fields.timestamp = new Date(rawTimestamp * 1000 + GarminTimeOffset)
+      }
+      else if (isNativeFullTimestamp) {
+        decoderState.monitoringInfoTimestamp = rawTimestamp
+      }
     }
-    else if (
-      // Zero is a valid timestamp16: the low 16 bits of the full timestamp
-      // pass through it every 65536 seconds.
-      typeof fields.timestamp16 === 'number'
-      && (decoderState.monitoringTimestamp ?? decoderState.lastTimestamp) !== undefined
-      && !fields.timestamp
-    ) {
-      // Before the first monitoring message with a full timestamp, count from
-      // the last full timestamp of any message (monitoring_info, usually).
-      decoderState.monitoringTimestamp ??= decoderState.lastTimestamp as number
-      decoderState.monitoringTimestamp
-        += (fields.timestamp16 - (decoderState.monitoringTimestamp & 0xFFFF)) & 0xFFFF
-      fields.timestamp = new Date(
-        decoderState.monitoringTimestamp * 1000 + GarminTimeOffset,
-      )
+    else if (isMonitoring) {
+      // Zero is a valid timestamp16. Use the existing monitoring clock once set.
+      if (
+        typeof fields.timestamp16 === 'number'
+        && decoderState.monitoringTimestamp !== undefined
+        && !fields.timestamp
+      ) {
+        decoderState.monitoringTimestamp = advanceMonitoringTimestamp(
+          decoderState.monitoringTimestamp,
+          fields.timestamp16,
+        )
+        fields.timestamp = new Date(decoderState.monitoringTimestamp * 1000 + GarminTimeOffset)
+      }
+      else if (canCollectEarlyMonitoringTimes) {
+        if (compressedTimestamp !== undefined) {
+          // A decoded header time can check ordering without supplying an anchor.
+          (decoderState.earlyMonitoringTimes ??= []).push(compressedTimestamp)
+        }
+        else if (decoderState.monitoringInfoTimestamp !== undefined && !fields.timestamp) {
+          const shortTimestampIndex = messageType.fieldDefs.findIndex(
+            fieldDefinition => fieldDefinition.fDefNo === 26
+              && fieldDefinition.rawType === 'uint16'
+              && fieldDefinition.size === 2,
+          )
+          const shortTimestamp = rawData[shortTimestampIndex]
+          if (typeof shortTimestamp === 'number' && shortTimestamp === fields.timestamp16) {
+            const reference = decoderState.monitoringInfoTimestamp
+            const times = decoderState.earlyMonitoringTimes ??= []
+            times.push({
+              reference,
+              seconds: advanceMonitoringTimestamp(reference, shortTimestamp),
+              sample: fields,
+            })
+          }
+        }
+      }
     }
   }
 

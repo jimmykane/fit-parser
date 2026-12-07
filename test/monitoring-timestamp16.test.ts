@@ -82,65 +82,101 @@ describe('monitoring timestamp16', () => {
   })
 })
 
-describe('monitoring timestamp16 before the first full monitoring timestamp', () => {
-  it('counts from the last full timestamp of another message', async () => {
-    const reference = 0x4000FFF0
-    const encoder = new FitEncoder()
-    encoder.writeMessage(0, [
-      { number: 0, size: 1, baseType: FitBaseType.Enum, value: 32 },
-    ])
-    // monitoring_info carries the only full timestamp so far
+const earlyMonitoringReference = 0x4000FFF0
+
+async function parseEarlyMonitoring(
+  samples: number[],
+  options: { monitoringInfo?: boolean, deviceInfo?: boolean, closingOffset?: number },
+) {
+  const encoder = new FitEncoder()
+  encoder.writeMessage(0, [
+    { number: 0, size: 1, baseType: FitBaseType.Enum, value: 32 },
+  ])
+  if (options.monitoringInfo) {
     encoder.writeMessage(
       103,
-      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: reference }],
+      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: earlyMonitoringReference }],
       1,
     )
-    for (const timestamp16 of [0xFFFA, 0x0000]) {
-      encoder.writeMessage(
-        55,
-        [
-          { number: 26, size: 2, baseType: FitBaseType.Uint16, value: timestamp16 },
-          { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
-        ],
-        2,
-      )
-    }
-    // then monitoring's own full timestamp takes over
+  }
+  if (options.deviceInfo) {
+    // This later device metadata timestamp is unrelated to the sample clock.
+    encoder.writeMessage(
+      23,
+      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: earlyMonitoringReference + 60 }],
+      4,
+    )
+  }
+  const writeSample = (timestamp16: number) => encoder.writeMessage(
+    55,
+    [
+      { number: 26, size: 2, baseType: FitBaseType.Uint16, value: timestamp16 },
+      { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
+    ],
+    2,
+  )
+  samples.forEach(writeSample)
+  if (options.closingOffset !== undefined) {
+    const fullTimestamp = earlyMonitoringReference + options.closingOffset
     encoder.writeMessage(
       55,
-      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: reference + 100 }],
+      [{ number: 253, size: 4, baseType: FitBaseType.Uint32, value: fullTimestamp }],
       3,
     )
-    encoder.writeMessage(
-      55,
-      [
-        { number: 26, size: 2, baseType: FitBaseType.Uint16, value: 0x0060 },
-        { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
-      ],
-      2,
-    )
-    const parsed = await new FitParser({ force: false, strict: true }).parseAsync(
-      encoder.close().buffer,
-    )
+    writeSample((fullTimestamp + 12) & 0xFFFF)
+  }
+  const parsed = await new FitParser({ force: false, strict: true }).parseAsync(
+    encoder.close().buffer,
+  )
+  return (parsed.monitors ?? []).map(
+    message => secondsAfter(earlyMonitoringReference, message.timestamp),
+  )
+}
 
-    expect(
-      (parsed.monitors ?? []).map(message => secondsAfter(reference, message.timestamp)),
-    ).toEqual([10, 16, 100, 112])
+describe('monitoring timestamp16 before the first full monitoring timestamp', () => {
+  it('uses the monitoring window across rollover despite an intervening device timestamp', async () => {
+    expect(await parseEarlyMonitoring([0xFFFA, 0x0000], {
+      monitoringInfo: true,
+      deviceInfo: true,
+      closingOffset: 100,
+    })).toEqual([10, 16, 100, 112])
   })
 
-  it('still gives no timestamp when the file has no full timestamp at all', async () => {
-    const encoder = new FitEncoder()
-    encoder.writeMessage(
-      55,
-      [
-        { number: 26, size: 2, baseType: FitBaseType.Uint16, value: 0x0010 },
-        { number: 27, size: 1, baseType: FitBaseType.Uint8, value: 60 },
-      ],
-    )
-    const parsed = await new FitParser({ force: false, strict: true }).parseAsync(
-      encoder.close().buffer,
-    )
+  it('allows an early sample to share the closing full timestamp', async () => {
+    expect(await parseEarlyMonitoring([0xFFFA], {
+      monitoringInfo: true,
+      closingOffset: 10,
+    })).toEqual([10, 10, 22])
+  })
 
-    expect(parsed.monitors?.[0]?.timestamp).toBeUndefined()
+  it('leaves early samples untimed when there is no preceding monitoring_info timestamp', async () => {
+    expect(await parseEarlyMonitoring([0xFFFA], {
+      deviceInfo: true,
+      closingOffset: 100,
+    })).toEqual([undefined, 100, 112])
+  })
+
+  it('leaves early samples untimed when there is no later full monitoring timestamp', async () => {
+    expect(await parseEarlyMonitoring([0xFFFA], {
+      monitoringInfo: true,
+    })).toEqual([undefined])
+  })
+
+  it('leaves a sample untimed when the file has no full timestamp at all', async () => {
+    expect(await parseEarlyMonitoring([0x0010], {})).toEqual([undefined])
+  })
+
+  it.each([
+    { samples: [0xFFFA, 0x0000], closingOffset: 12 },
+    { samples: [0x0000, 0xFFFA], closingOffset: 100 },
+    { samples: [0xFFFA, 0x0000], closingOffset: 65536 },
+  ])('leaves the early samples untimed with inconsistent or ambiguous timing $samples / $closingOffset', async ({
+    samples,
+    closingOffset,
+  }) => {
+    expect(await parseEarlyMonitoring(samples, {
+      monitoringInfo: true,
+      closingOffset,
+    })).toEqual([undefined, undefined, closingOffset, closingOffset + 12])
   })
 })
