@@ -1,5 +1,13 @@
 # Change Log
 
+## 6.2.12 - 2026-12-07
+
+### Fixed
+
+- Recover early `timestamp16` monitoring samples when a preceding
+  `monitoring_info` timestamp and the next full monitoring timestamp bound
+  an ordered sequence within one 16-bit rollover period.
+
 ## 6.2.11 - 2026-12-06
 
 ### Fixed
