@@ -556,6 +556,7 @@ Run commands from the repository root.
 | `npm run codegen`                  | Regenerate public types from the static profile.                   |
 | `npm run codegen:check`            | Verify generated public types are current.                         |
 | `npm run profile:check`            | Audit profile counts, structure, and fingerprints.                 |
+| `npm run benchmark`                | Build and measure parsing time on five activity examples.          |
 | `npm run corpus:check -- <path>`   | Validate an external FIT corpus without file data.                 |
 | `npm run lint`                     | Check lint and formatting rules.                                   |
 | `npm run fmt`                      | Apply the configured formatting rules.                             |
@@ -575,6 +576,16 @@ For the first hosted publication, a repository administrator must select
 The documentation workflow publishes successful builds from `main`; pull-request
 checks build the site without publishing it. Documentation changes do not require
 an npm version bump.
+
+### Comparing parser performance
+
+Run `npm run benchmark -- /path/to/reference-package` with a separately built
+reference containing `dist/fit-parser.js`. The benchmark checks that both builds
+produce identical outputs before timing each file in `list` and `both` modes.
+It alternates builds, discards six warmups and measures 18 parses per build.
+The reported time saving compares the sums of per-file medians. File reads,
+module loading and output comparisons are outside the timed region. Use an
+idle machine for comparisons. Omit the reference path to time just the current build.
 
 ### External FIT corpus (optional)
 

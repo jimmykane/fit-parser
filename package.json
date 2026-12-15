@@ -97,6 +97,7 @@
     "codegen:check": "tsx codegen/codegen.ts --check",
     "profile:budget": "tsx scripts/profile-lookup-budget.ts",
     "profile:check": "npm run codegen:check && tsx scripts/profile-check.ts && npm run profile:budget",
+    "benchmark": "npm run build && node scripts/benchmark.mjs",
     "compatibility:check": "npm run build && tsx scripts/compatibility-check.ts",
     "corpus:check": "tsx scripts/corpus-check.ts",
     "check": "npm run profile:check && npm run lint && npm run type-check && npm test -- --run && npm run build && npm run docs:build",

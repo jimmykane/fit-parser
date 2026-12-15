@@ -187,44 +187,37 @@ function readData(
     || String(fDef.type).endsWith('_array')
     || fDef.type === 'exercise_category_array'
     || (fDef.isDeveloperField === true && fDef.size > elementSize)
-  const elementCount = isArray ? fDef.size / elementSize : 1
-  const values: number[] = []
-
-  for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
-    const offset = startIndex + elementIndex * elementSize
-    switch (rawType) {
-      case 'sint8': {
-        const value = blob[offset]
-        values.push(value > 127 ? value - 256 : value)
-        break
-      }
-      case 'sint16':
-        values.push(dataView.getInt16(offset, fDef.littleEndian))
-        break
-      case 'uint16':
-      case 'uint16z':
-        values.push(dataView.getUint16(offset, fDef.littleEndian))
-        break
-      case 'sint32':
-        values.push(dataView.getInt32(offset, fDef.littleEndian))
-        break
-      case 'uint32':
-      case 'uint32z':
-        values.push(dataView.getUint32(offset, fDef.littleEndian))
-        break
-      case 'float32':
-        values.push(dataView.getFloat32(offset, fDef.littleEndian))
-        break
-      case 'float64':
-        values.push(dataView.getFloat64(offset, fDef.littleEndian))
-        break
-      default:
-        values.push(blob[offset])
-        break
-    }
+  if (!isArray) {
+    return readScalar(dataView, startIndex, rawType, fDef.littleEndian)
   }
+  const values: number[] = []
+  for (let offset = 0; offset < fDef.size; offset += elementSize) {
+    values.push(readScalar(dataView, startIndex + offset, rawType, fDef.littleEndian))
+  }
+  return values
+}
 
-  return isArray ? values : values[0]
+function readScalar(view: DataView, offset: number, type: string | number, littleEndian: boolean): number {
+  switch (type) {
+    case 'sint8':
+      return view.getInt8(offset)
+    case 'sint16':
+      return view.getInt16(offset, littleEndian)
+    case 'uint16':
+    case 'uint16z':
+      return view.getUint16(offset, littleEndian)
+    case 'sint32':
+      return view.getInt32(offset, littleEndian)
+    case 'uint32':
+    case 'uint32z':
+      return view.getUint32(offset, littleEndian)
+    case 'float32':
+      return view.getFloat32(offset, littleEndian)
+    case 'float64':
+      return view.getFloat64(offset, littleEndian)
+    default:
+      return view.getUint8(offset)
+  }
 }
 
 function formatByType(
@@ -319,47 +312,52 @@ function formatByType(
   }
 }
 
-function isInvalidValue(data: any, type: string | number): boolean {
+function invalidValueForType(type: string | number): number | undefined {
   switch (type) {
     case 'enum':
-      return data === 0xFF
+      return 0xFF
     case 'sint8':
-      return data === 0x7F
+      return 0x7F
     case 'uint8':
-      return data === 0xFF
+      return 0xFF
     case 'sint16':
-      return data === 0x7FFF
+      return 0x7FFF
     case 'uint16':
-      return data === 0xFFFF
+      return 0xFFFF
     case 'sint32':
-      return data === 0x7FFFFFFF
+      return 0x7FFFFFFF
     case 'uint32':
-      return data === 0xFFFFFFFF
+      return 0xFFFFFFFF
     case 'string':
-      return data === 0x00
+      return 0x00
     case 'float32':
-      return Number.isNaN(data)
+      return Number.NaN
     case 'float64':
-      return Number.isNaN(data)
+      return Number.NaN
     case 'uint8z':
-      return data === 0x00
+      return 0x00
     case 'uint16z':
-      return data === 0x0000
+      return 0x0000
     case 'uint32z':
-      return data === 0x000000
+      return 0x000000
     case 'byte':
-      return data === 0xFF
+      return 0xFF
     case 'sint64':
       // eslint-disable-next-line no-loss-of-precision
-      return data === 0x7FFFFFFFFFFFFFFF
+      return 0x7FFFFFFFFFFFFFFF
     case 'uint64':
       // eslint-disable-next-line no-loss-of-precision
-      return data === 0xFFFFFFFFFFFFFFFF
+      return 0xFFFFFFFFFFFFFFFF
     case 'uint64z':
-      return data === 0x0000000000000000
+      return 0x0000000000000000
     default:
-      return false
+      return undefined
   }
+}
+
+function isInvalidValue(data: any, type: string | number): boolean {
+  const invalid = invalidValueForType(type)
+  return invalid !== undefined && (Number.isNaN(invalid) ? Number.isNaN(data) : data === invalid)
 }
 
 function isInvalidBaseTypeValue(data: any, baseTypeNo: number): boolean {
@@ -603,6 +601,111 @@ function recoverEarlyMonitoringTimestamps(times: EarlyMonitoringTime[], upperBou
   }
 }
 
+interface RecordField {
+  definition: FieldDefinition
+  offset: number
+  rawType: string | number
+  invalid: number
+  format: 'number' | 'coordinate' | 'timestamp' | 'profile'
+}
+
+interface RecordLayout {
+  size: number
+  fields: RecordField[]
+}
+
+interface LocalDefinition extends MessageTypeDefinition {
+  recordLayout?: RecordLayout
+}
+
+// Ordinary activity samples repeat the same layout thousands of times. Prepare
+// it on the local definition so replacing that definition also drops the layout.
+function prepareRecordLayout(message: MessageTypeDefinition, options: FitParserOptions): RecordLayout | undefined {
+  if (
+    message.globalMessageNumber !== 20 || !message.completeDefinition
+    || message.reservedHeaderBit || message.developerFieldDefs?.length
+    || !options.force || options.strict || options.elapsedRecordField
+    || options.includeRawMessages || options.rawMessagesOnly
+    || options.includeRawDeveloperFields || options.includeUnmappedMessages
+    || options.speedUnit !== 'm/s' || options.lengthUnit !== 'm'
+    || options.temperatureUnit !== 'celsius' || options.pressureUnit !== 'bar'
+  ) {
+    return undefined
+  }
+
+  const fields: RecordField[] = []
+  let size = 0
+  for (const definition of message.fieldDefs) {
+    const { rawType, type, fDefNo, name } = definition
+    if (rawType === undefined || definition.array || definition.size !== baseTypeSize(rawType)) {
+      return undefined
+    }
+    const offset = size
+    size += definition.size
+    if (fDefNo === 253 && (type !== 'date_time' || rawType !== 'uint32')) {
+      return undefined
+    }
+    if (!isOutputFieldName(name)) {
+      continue
+    }
+    const invalid = invalidValueForType(rawType)
+    const semanticInvalid = invalidValueForType(type)
+    // Keep mismatched wire types (including unsigned temperature recovery)
+    // and fields depending on other raw values on the general decoder.
+    if (invalid === undefined || (semanticInvalid !== undefined && !Object.is(semanticInvalid, invalid))
+      || name === 'device_type' || name === 'ant_id') {
+      return undefined
+    }
+    let format: RecordField['format'] = 'profile'
+    if (fDefNo === 253) {
+      format = 'timestamp'
+    }
+    else if (type === rawType && type !== 'enum' && type !== 'byte') {
+      format = type === 'sint32' && definition.units === 'semicircles' ? 'coordinate' : 'number'
+    }
+    fields.push({ definition, offset, rawType, invalid, format })
+  }
+  return { size, fields }
+}
+
+function readSample(
+  view: DataView,
+  start: number,
+  littleEndian: boolean,
+  layout: RecordLayout,
+  options: FitParserOptions,
+  state: DecoderState,
+): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  for (const field of layout.fields) {
+    const value = readScalar(view, start + field.offset, field.rawType, littleEndian)
+    const valid = value !== field.invalid && !Number.isNaN(value)
+    if (field.format === 'timestamp') {
+      // A following compressed record uses this timestamp, even across layouts.
+      state.lastTimestamp = valid ? value : undefined
+    }
+    if (!valid) {
+      continue
+    }
+    const { definition } = field
+    switch (field.format) {
+      case 'timestamp':
+        fields[definition.name] = new Date(value * 1000 + GarminTimeOffset)
+        break
+      case 'coordinate':
+        fields[definition.name] = value * FIT.scConst
+        break
+      case 'number':
+        fields[definition.name] = definition.scale ? value / definition.scale + (definition.offset ?? 0) : value
+        break
+      case 'profile':
+        fields[definition.name] = formatFieldValue(value, definition, options, fields)
+        break
+    }
+  }
+  return fields
+}
+
 export function readRecord(
   blob: Uint8Array,
   messageTypes: MessageTypeDefinition[],
@@ -675,7 +778,7 @@ export function readRecord(
       throw recordError('Invalid FIT developer definition bounds', startIndex, recordHeader)
     }
 
-    const mTypeDef: MessageTypeDefinition = {
+    const mTypeDef: LocalDefinition = {
       littleEndian: lEnd,
       globalMessageNumber: addEndian(lEnd, [
         blob[startIndex + 3],
@@ -757,6 +860,7 @@ export function readRecord(
       { length: mTypeDef.numberOfFields },
       () => InvalidFieldData,
     )
+    mTypeDef.recordLayout = prepareRecordLayout(mTypeDef, options)
     messageTypes[localMessageType] = mTypeDef
 
     const nextIndex = startIndex + 6 + mTypeDef.numberOfFields * 3
@@ -775,7 +879,7 @@ export function readRecord(
     throw recordError('Invalid FIT data record header', startIndex, recordHeader)
   }
 
-  const messageType = messageTypes[localMessageType]
+  const messageType: LocalDefinition = messageTypes[localMessageType]
   if (!messageType) {
     throw Object.assign(recordError('FIT data record has no local definition', startIndex, recordHeader), {
       localMessageType,
@@ -784,6 +888,21 @@ export function readRecord(
   const reservedHeaderCompatibility = reservedHeaderBit || messageType.reservedHeaderBit
   if (reservedHeaderCompatibility && !messageType.completeDefinition) {
     throw recordError('Invalid FIT definition for reserved header compatibility', startIndex, recordHeader)
+  }
+
+  const layout = messageType.recordLayout
+  if (layout && !isCompressedTimestamp && !reservedHeaderCompatibility) {
+    const nextIndex = startIndex + 1 + layout.size
+    // Partial records must retain the existing per-field recovery behavior.
+    if (nextIndex <= dataEnd && nextIndex <= dataView.byteLength && nextIndex <= blob.length) {
+      return {
+        globalMessageNumber: messageType.globalMessageNumber,
+        littleEndian: messageType.littleEndian,
+        messageType: 'record',
+        nextIndex,
+        message: readSample(dataView, startIndex + 1, messageType.littleEndian, layout, options, decoderState),
+      }
+    }
   }
 
   let messageSize = 0
