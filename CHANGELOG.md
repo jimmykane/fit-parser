@@ -1,5 +1,21 @@
 # Change Log
 
+## 7.0.0 - 2026-12-16
+
+### Performance
+
+- Reuse field layouts for repeated activity records and avoid temporary
+  arrays when reading numeric fields. Parsing time fell by more than 50%
+  on five activity examples in Node.js and Chromium. Gains vary by file
+  and parser options.
+- Repeated parsing in `both` mode can use more peak process memory. The
+  measured heap size of retained results was nearly unchanged.
+
+### Compatibility
+
+- The public API, TypeScript declarations, FIT profile and dependencies
+  are unchanged. Applications using 6.2.12 can upgrade without code changes.
+
 ## 6.2.12 - 2026-12-07
 
 ### Fixed
