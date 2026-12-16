@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 const fixtures = ['example', 'road-with-power', 'triathlon_summary_first', 'downhill', 'batt']
 const warmups = 6
-const iterations = 18
+const iterations = 60
 const reference = process.argv[2]
 const builds = [{ name: 'current', root: '.' }]
 if (reference) {

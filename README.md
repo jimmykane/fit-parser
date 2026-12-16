@@ -582,7 +582,8 @@ an npm version bump.
 Run `npm run benchmark -- /path/to/reference-package` with a separately built
 reference containing `dist/fit-parser.js`. The benchmark checks that both builds
 produce identical outputs before timing each file in `list` and `both` modes.
-It alternates builds, discards six warmups and measures 18 parses per build.
+It alternates builds, discards six warmups and reports the median and 95th
+percentile of 60 timed parses per file, mode and build.
 The reported time saving compares the sums of per-file medians. File reads,
 module loading and output comparisons are outside the timed region. Use an
 idle machine for comparisons. Omit the reference path to time just the current build.

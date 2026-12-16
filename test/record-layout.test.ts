@@ -1,6 +1,9 @@
+import type { MessageTypeDefinition } from '../src/binary.js'
 import { Buffer } from 'node:buffer'
-import { describe, expect, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
+import { readRecord } from '../src/binary.js'
 import FitParser, { FitEncoder, FitBaseType as T } from '../src/fit-parser.js'
+import { FIT } from '../src/fit.js'
 
 function file(...sections: number[][]): ArrayBuffer {
   const packets = sections.flat()
@@ -15,6 +18,47 @@ function file(...sections: number[][]): ArrayBuffer {
 }
 
 describe('repeated activity record layouts', () => {
+  it('skips the general decoder scratch array until options require it', () => {
+    const bytes = Uint8Array.of(0x40, 0, 0, 20, 0, 1, 6, 2, T.Uint16, 0, 0xB8, 0x0B)
+    const definitions: MessageTypeDefinition[] = []
+    const options = { force: true, speedUnit: 'm/s', lengthUnit: 'm', temperatureUnit: 'celsius', pressureUnit: 'bar' }
+    const { nextIndex } = readRecord(bytes, definitions, [], 0, options, undefined, 0)
+    const initial = definitions[0].rawData?.slice()
+    const decode = () => readRecord(bytes, definitions, [], nextIndex, options, undefined, 0)
+
+    expect(decode().message).toEqual({ speed: 3 })
+    expect(definitions[0].rawData).toEqual(initial)
+    options.speedUnit = 'km/h'
+    expect(decode().message.speed).toBeCloseTo(10.8)
+    expect(definitions[0].rawData).toEqual([3000])
+    const rawOptions = { ...options, speedUnit: 'm/s', includeRawMessages: true }
+    const raw = readRecord(bytes, definitions, [], nextIndex, rawOptions, undefined, 0)
+    expect(raw.rawFields).toEqual([{ fieldDefinitionNumber: 6, baseType: T.Uint16, rawValue: [0xB8, 0x0B] }])
+  })
+
+  it('matches validated decoding for every field in the current record profile', async () => {
+    const types = new Map(Object.entries(FIT.types.fit_base_type).map(([id, name]) => [name, Number(id)]))
+    const parser = new FitParser()
+    const validated = new FitParser({ force: false })
+    // Separate definitions keep arrays and other fallback fields from disabling scalar layouts.
+    for (const id of Object.keys(FIT.messages[20]).map(Number).filter(Number.isInteger)) {
+      const field = FIT.messages[20][id]
+      const type = field.baseType ?? field.type
+      const base = types.get(type)
+      assert.isDefined(base, field.field)
+      const width = Number(type.match(/\d+/)?.[0] ?? 8) / 8
+      const size = field.array ? 2 * width : width
+      const input = file(
+        [0x40, 0, 0, 20, 0, 1, id, size, base],
+        [0, ...new Uint8Array(size).fill(1)],
+        [0, ...new Uint8Array(size).fill(0xFF)],
+      )
+      const result = await parser.parseAsync(input)
+      expect(result.records?.[0]).toHaveProperty(field.field)
+      expect(result, field.field).toStrictEqual(await validated.parseAsync(input))
+    }
+  })
+
   it.each([true, false])('matches validated decoding for mixed scalars with littleEndian=%s', async (littleEndian) => {
     const data = new Uint8Array(19)
     const view = new DataView(data.buffer)

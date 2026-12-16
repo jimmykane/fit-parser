@@ -220,6 +220,18 @@ function readScalar(view: DataView, offset: number, type: string | number, littl
   }
 }
 
+function timestampDate(seconds: number): Date {
+  return new Date(seconds * 1000 + GarminTimeOffset)
+}
+
+function coordinateDegrees(semicircles: number): number {
+  return semicircles * FIT.scConst
+}
+
+function scaledValue(value: number, scale?: number | null, offset?: number): number {
+  return scale ? value / scale + (offset ?? 0) : value
+}
+
 function formatByType(
   data: any,
   type: string | number,
@@ -230,11 +242,11 @@ function formatByType(
   switch (type) {
     case 'date_time':
     case 'local_date_time':
-      return new Date(data * 1000 + GarminTimeOffset)
+      return timestampDate(data)
     case 'sint32':
       return units === 'semicircles'
-        ? data * FIT.scConst
-        : scale ? data / scale + offset : data
+        ? coordinateDegrees(data)
+        : scaledValue(data, scale, offset)
     case 'sint8':
     case 'uint8':
     case 'uint8z':
@@ -245,7 +257,7 @@ function formatByType(
     case 'uint32z':
     case 'float32':
     case 'float64':
-      return scale ? data / scale + offset : data
+      return scaledValue(data, scale, offset)
     case 'uint32_array':
     case 'uint16_array':
     case 'uint8_array':
@@ -255,10 +267,10 @@ function formatByType(
           if (isInvalidValue(dataItem, baseType)) {
             return null
           }
-          return scale ? dataItem / scale + offset : dataItem
+          return scaledValue(dataItem, scale, offset)
         })
       }
-      return scale ? data / scale + offset : data
+      return scaledValue(data, scale, offset)
     case 'exercise_category_array':
       if (Array.isArray(data)) {
         return data.map((dataItem: number) => {
@@ -618,17 +630,23 @@ interface LocalDefinition extends MessageTypeDefinition {
   recordLayout?: RecordLayout
 }
 
+// readRecord accepts options per call. Check their values again on use, even
+// when the caller reuses the same object between definition and data records.
+function supportsRecordLayout(options: FitParserOptions): boolean {
+  return !!options.force && !options.strict && !options.elapsedRecordField
+    && !options.includeRawMessages && !options.rawMessagesOnly
+    && !options.includeRawDeveloperFields && !options.includeUnmappedMessages
+    && options.speedUnit === 'm/s' && options.lengthUnit === 'm'
+    && options.temperatureUnit === 'celsius' && options.pressureUnit === 'bar'
+}
+
 // Ordinary activity samples repeat the same layout thousands of times. Prepare
 // it on the local definition so replacing that definition also drops the layout.
 function prepareRecordLayout(message: MessageTypeDefinition, options: FitParserOptions): RecordLayout | undefined {
   if (
     message.globalMessageNumber !== 20 || !message.completeDefinition
     || message.reservedHeaderBit || message.developerFieldDefs?.length
-    || !options.force || options.strict || options.elapsedRecordField
-    || options.includeRawMessages || options.rawMessagesOnly
-    || options.includeRawDeveloperFields || options.includeUnmappedMessages
-    || options.speedUnit !== 'm/s' || options.lengthUnit !== 'm'
-    || options.temperatureUnit !== 'celsius' || options.pressureUnit !== 'bar'
+    || !supportsRecordLayout(options)
   ) {
     return undefined
   }
@@ -690,13 +708,13 @@ function readSample(
     const { definition } = field
     switch (field.format) {
       case 'timestamp':
-        fields[definition.name] = new Date(value * 1000 + GarminTimeOffset)
+        fields[definition.name] = timestampDate(value)
         break
       case 'coordinate':
-        fields[definition.name] = value * FIT.scConst
+        fields[definition.name] = coordinateDegrees(value)
         break
       case 'number':
-        fields[definition.name] = definition.scale ? value / definition.scale + (definition.offset ?? 0) : value
+        fields[definition.name] = scaledValue(value, definition.scale, definition.offset)
         break
       case 'profile':
         fields[definition.name] = formatFieldValue(value, definition, options, fields)
@@ -891,7 +909,7 @@ export function readRecord(
   }
 
   const layout = messageType.recordLayout
-  if (layout && !isCompressedTimestamp && !reservedHeaderCompatibility) {
+  if (layout && !isCompressedTimestamp && !reservedHeaderCompatibility && supportsRecordLayout(options)) {
     const nextIndex = startIndex + 1 + layout.size
     // Partial records must retain the existing per-field recovery behavior.
     if (nextIndex <= dataEnd && nextIndex <= dataView.byteLength && nextIndex <= blob.length) {
