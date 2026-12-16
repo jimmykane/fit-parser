@@ -378,7 +378,9 @@ export default class FitParser {
         : undefined
     const unmappedMessages: ParsedRawFitMessage[] | undefined
       = this.options.includeUnmappedMessages ? [] : undefined
-    const messageCountsByGlobalNumber = new Map<number, number>()
+    const messageCountsByGlobalNumber = rawMessages || rawDeveloperFields || unmappedMessages
+      ? new Map<number, number>()
+      : undefined
 
     let loopIndex = headerLength
     const messageTypes: MessageTypeDefinition[] = []
@@ -424,7 +426,7 @@ export default class FitParser {
       }
       loopIndex = nextIndex
 
-      if (globalMessageNumber !== undefined) {
+      if (messageCountsByGlobalNumber && globalMessageNumber !== undefined) {
         const messageIndex = messageCountsByGlobalNumber.get(globalMessageNumber) ?? 0
         messageCountsByGlobalNumber.set(globalMessageNumber, messageIndex + 1)
         if (recordRawFields && littleEndian !== undefined) {
