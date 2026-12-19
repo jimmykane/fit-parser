@@ -1,7 +1,47 @@
 ---
 title: Encode FIT files
-summary: Write profile-agnostic FIT messages using explicit raw field values.
+summary: Save edits to an existing FIT file or write messages from raw field values.
 ---
+
+## Save edits to a parsed FIT file
+
+Enable `editable` when opening a FIT file. Edit a value in place on the
+returned object and call `save()` on the same parser instance. Save returns
+a new `Uint8Array` ready to write to a file.
+
+```javascript
+import FitParser from 'fit-file-parser'
+
+const parser = new FitParser({ editable: true })
+const activity = await parser.parseAsync(arrayBuffer)
+const sample = activity.records?.find(record => record.heart_rate !== undefined)
+if (sample) {
+  sample.heart_rate = 135
+}
+const updatedFit = parser.save(activity)
+```
+
+Editable mode retains a copy of the input and applies strict record and CRC
+validation. Use `parseFilesAsync()` for concatenated input and save each
+result individually. Save patches existing native scalar fields and updates
+the file CRC, preserving message order, unknown fields, developer bytes, and
+compressed timestamps. Saving an unedited result returns a byte-for-byte
+copy of the source file.
+
+Edit numbers in the parser's display units. Scaled values and coordinates
+round to the nearest wire increment. Use decoded labels for known enum
+values and UTF-8 strings that fit in the original field with a NUL
+terminator. Save throws for out-of-range values, ambiguous native fields,
+developer fields and their descriptors, timestamps, computed fields, and
+structural changes such as adding, removing, or replacing records. It also
+checks that the edited file still decodes as expected. Session and lap
+totals retain their stored values unless edited separately.
+
+The edit session belongs to the original returned object, including its
+message instances. Copies and JSON exports lack that association. Each
+save starts from the original bytes and uses the object's current edits.
+
+## Write FIT messages from raw values
 
 `FitEncoder` writes FIT headers, message definitions, data messages, and CRCs.
 It is profile-agnostic: callers provide profile message and field numbers,
@@ -73,8 +113,7 @@ definitions or numeric ranges throw before a partial message is written.
 
 Encoding and semantic decoding have different coverage. In particular, the encoder
 supports 64-bit integer values, while named semantic decoding does not currently
-decode those integer fields. Preserve raw bytes for such values. A decoded
-`ParsedFit` object is not an encoder input or a lossless copy of the source file.
+decode those integer fields. Preserve raw bytes for such values. Use editable parsing and `FitParser.save()` to save changes to a decoded object.
 
 The encoder remains available from the package root; the `/encoder` entry
 point avoids loading the decoder and semantic profile.
