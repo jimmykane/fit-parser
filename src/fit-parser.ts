@@ -1,5 +1,5 @@
 import type { Buffer } from 'buffer'
-import type { DecoderState, MessageTypeDefinition } from './binary.js'
+import type { DecoderState, EditableFields, MessageTypeDefinition } from './binary.js'
 import type {
   ParsedActivity,
   ParsedActivityMetrics,
@@ -35,6 +35,7 @@ import type {
   ParsedUserMetrics,
 } from './fit_types.js'
 import { calculateCRC, readRecord } from './binary.js'
+import { FitEditState } from './fit-editor.js'
 import { mapDataIntoLap, mapDataIntoSession } from './helper.js'
 
 export { FitBaseType, FitEncoder } from './fit-encoder.js'
@@ -76,6 +77,8 @@ export type {
 } from './raw-message-reader.js'
 
 export interface FitParserOptions {
+  /** Enables saving in-place field edits and requires strict validation with valid CRCs. Defaults to false. */
+  editable?: boolean
   /** Skips CRC validation and enables supported best-effort recovery. Defaults to true. */
   force?: boolean
   /** Requires complete files and records, and rejects trailing bytes. Defaults to false. */
@@ -123,12 +126,17 @@ function hasFitHeader(blob: Uint8Array, start: number): boolean {
 
 export default class FitParser {
   private readonly options: FitParserOptions
+  private readonly editStates?: WeakMap<ParsedFit, FitEditState>
 
   /** Creates a parser with shared options for subsequent calls; decoder state is local to each file. */
   constructor(options: FitParserOptions = {}) {
+    if (options.editable && options.rawMessagesOnly) {
+      throw new TypeError('Editable FIT parsing requires decoded messages')
+    }
+    this.editStates = options.editable ? new WeakMap() : undefined
     this.options = {
-      force: options.force != null ? options.force : true,
-      strict: options.strict ?? false,
+      force: options.editable ? false : options.force ?? true,
+      strict: options.editable || (options.strict ?? false),
       speedUnit: options.speedUnit || 'm/s',
       lengthUnit: options.lengthUnit || 'm',
       temperatureUnit: options.temperatureUnit || 'celsius',
@@ -255,13 +263,38 @@ export default class FitParser {
     this.parseFile(content, callback)
   }
 
+  /**
+   * Saves existing native scalar fields edited in place on an editable parse
+   * result from this parser. Returns independent FIT bytes with a valid file CRC.
+   * @throws If the result has no source or contains an unsupported edit.
+   */
+  save(data: ParsedFit): Uint8Array<ArrayBuffer> {
+    const state = this.editStates?.get(data)
+    if (!state) {
+      throw new TypeError('Expected an editable FIT result from this parser')
+    }
+
+    return state.save(this.options, (content) => {
+      let result: ParsedFit | undefined
+      this.parseFile(content, (error, parsed) => {
+        if (error) {
+          throw new Error(error)
+        }
+        result = parsed
+      }, false)
+      return result!
+    })
+  }
+
   private parseFile(
     content: ArrayBuffer | Buffer<ArrayBuffer>,
     callback: FitParserCallback,
+    trackEdits = this.editStates !== undefined,
   ): void {
-    const blob = content instanceof ArrayBuffer
+    const input = content instanceof ArrayBuffer
       ? new Uint8Array(content)
       : new Uint8Array(content.buffer, content.byteOffset, content.byteLength)
+    const blob = trackEdits ? input.slice() : input
     const dataView = new DataView(blob.buffer, blob.byteOffset, blob.byteLength)
 
     if (blob.length < 12) {
@@ -386,6 +419,7 @@ export default class FitParser {
     const messageTypes: MessageTypeDefinition[] = []
     const developerFields: any[] = []
     const decoderState: DecoderState = {}
+    const editFields = trackEdits ? new WeakMap<object, EditableFields>() : undefined
 
     const isModeCascade = this.options.mode === 'cascade'
     const isCascadeNeeded = isModeCascade || this.options.mode === 'both'
@@ -406,6 +440,7 @@ export default class FitParser {
         rawDeveloperFields: recordRawDeveloperFields,
         unmappedFields: recordUnmappedFields,
         unmappedDeveloperFields: recordUnmappedDeveloperFields,
+        editableFields,
       } = readRecord(
         blob,
         messageTypes,
@@ -417,6 +452,7 @@ export default class FitParser {
         dataView,
         decoderState,
         crcStart,
+        trackEdits,
       )
       if (
         this.options.strict
@@ -485,6 +521,9 @@ export default class FitParser {
 
       if (this.options.rawMessagesOnly) {
         continue
+      }
+      if (editableFields) {
+        editFields?.set(message, editableFields)
       }
 
       if (
@@ -662,6 +701,7 @@ export default class FitParser {
       laps = mapDataIntoLap(laps, 'lengths', lengths)
       sessions = mapDataIntoSession(sessions, laps)
 
+      const activityFields = fitObj.activity && editFields?.get(fitObj.activity)
       fitObj.activity = {
         ...(fitObj.activity ?? {} as ParsedActivity), // ugly but we assume the activity was parsed correctly with all other members correctly
         sessions,
@@ -674,6 +714,9 @@ export default class FitParser {
         sets,
         splits,
         split_summaries,
+      }
+      if (activityFields) {
+        editFields?.set(fitObj.activity, activityFields)
       }
     }
 
@@ -690,6 +733,10 @@ export default class FitParser {
       fitObj.sets = sets
     }
 
-    callback(undefined, fitObj as ParsedFit)
+    const parsed = fitObj as ParsedFit
+    if (editFields) {
+      this.editStates?.set(parsed, new FitEditState(parsed, blob, editFields))
+    }
+    callback(undefined, parsed)
   }
 }

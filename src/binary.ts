@@ -3,8 +3,9 @@ import type {
   FieldDefinition,
   MessageName,
 } from './fit.js'
-import type { FitOptions, LengthUnits, PressureUnits, SpeedUnits, TemperatureUnits, Unit } from './fit_types.js'
+import type { FitOptions, Unit } from './fit_types.js'
 import { Buffer } from 'buffer'
+import { FitEncoder } from './fit-encoder.js'
 import { FIT } from './fit.js'
 import { getFitMessage, getFitMessageBaseType } from './messages.js'
 import { getFitBaseTypeId } from './raw-message-reader.js'
@@ -65,6 +66,13 @@ export interface RawFieldValue {
   baseType: number
   rawValue: number[]
 }
+
+export interface EditableField {
+  definition: FieldDefinition
+  byteOffset: number
+}
+
+export type EditableFields = Map<string, EditableField | undefined>
 
 const InvalidFieldData = Symbol('invalid FIT field data')
 const formatTypeMetadata = new Map<string | number, FormatTypeMetadata>()
@@ -422,34 +430,18 @@ function isOutputFieldName(field: string | undefined): field is string {
   return field !== 'unknown' && field !== '' && field !== undefined
 }
 
-function convertTo<T extends string>(
-  data: number,
+function lookupUnit(
   unitsList: keyof FitOptions,
-  unitName: T,
-): number {
-  const options = FIT.options[unitsList] as Unit<T>
-  const unit = options[unitName]
-  return unit ? data * unit.multiplier + unit.offset : data
+  unitName?: string,
+): Unit<string>[string] | undefined {
+  const units = FIT.options[unitsList] as Unit<string>
+  return unitName && Object.prototype.hasOwnProperty.call(units, unitName)
+    ? units[unitName]
+    : undefined
 }
 
-function applyOptions(data: any, field: string, options: any, fields: any): any {
+function displayUnit(field: string, options: FitParserOptions): Unit<string>[string] | undefined {
   switch (field) {
-    case 'device_type': {
-      const isLocal = fields.source_type === 'local' || fields.source_type === 5
-      const isBLE = fields.source_type === 'bluetooth_low_energy' || fields.source_type === 3 || fields.source_type === 'bluetooth' || fields.source_type === 2
-      const isANT = fields.source_type === 'antplus' || fields.source_type === 1 || fields.source_type === 'ant' || fields.source_type === 0
-
-      if (isLocal) {
-        return FIT.types.local_device_type[data] || data
-      }
-      if (isBLE) {
-        return FIT.types.ble_device_type[data] || data
-      }
-      if (isANT) {
-        return FIT.types.antplus_device_type[data] || data
-      }
-      return data
-    }
     case 'speed':
     case 'enhanced_speed':
     case 'vertical_speed':
@@ -464,7 +456,7 @@ function applyOptions(data: any, field: string, options: any, fields: any): any 
     case 'max_pos_vertical_speed':
     case 'avg_neg_vertical_speed':
     case 'max_neg_vertical_speed':
-      return convertTo<SpeedUnits>(data, 'speedUnits', options.speedUnit)
+      return lookupUnit('speedUnits', options.speedUnit)
     case 'distance':
     case 'total_distance':
     case 'enhanced_avg_altitude':
@@ -484,18 +476,39 @@ function applyOptions(data: any, field: string, options: any, fields: any): any 
     case 'auto_wheelsize':
     case 'custom_wheelsize':
     case 'gps_accuracy':
-      return convertTo<LengthUnits>(data, 'lengthUnits', options.lengthUnit)
+      return lookupUnit('lengthUnits', options.lengthUnit)
     case 'temperature':
     case 'min_temperature':
     case 'temperature_min':
     case 'avg_temperature':
     case 'max_temperature':
     case 'temperature_max':
-      return convertTo<TemperatureUnits>(data, 'temperatureUnits', options.temperatureUnit)
+      return lookupUnit('temperatureUnits', options.temperatureUnit)
     case 'pressure':
     case 'start_pressure':
     case 'end_pressure':
-      return convertTo<PressureUnits>(data, 'pressureUnits', options.pressureUnit)
+      return lookupUnit('pressureUnits', options.pressureUnit)
+  }
+}
+
+function applyOptions(data: any, field: string, options: FitParserOptions, fields: any): any {
+  switch (field) {
+    case 'device_type': {
+      const isLocal = fields.source_type === 'local' || fields.source_type === 5
+      const isBLE = fields.source_type === 'bluetooth_low_energy' || fields.source_type === 3 || fields.source_type === 'bluetooth' || fields.source_type === 2
+      const isANT = fields.source_type === 'antplus' || fields.source_type === 1 || fields.source_type === 'ant' || fields.source_type === 0
+
+      if (isLocal) {
+        return FIT.types.local_device_type[data] || data
+      }
+      if (isBLE) {
+        return FIT.types.ble_device_type[data] || data
+      }
+      if (isANT) {
+        return FIT.types.antplus_device_type[data] || data
+      }
+      return data
+    }
     case 'ant_id': {
       const n1 = (data >>> 28) & 0xF
       const n2 = (data >>> 24) & 0xF
@@ -503,9 +516,132 @@ function applyOptions(data: any, field: string, options: any, fields: any): any 
       const n4 = data & 0xFFFF
       return `${n1.toString(16).toUpperCase()}-${n2.toString(16).toUpperCase()}-${n3.toString(16).toUpperCase().padStart(2, '0')}-${n4.toString(16).toUpperCase().padStart(4, '0')}`
     }
-    default:
-      return data
+    default: {
+      const unit = displayUnit(field, options)
+      return unit ? data * unit.multiplier + unit.offset : data
+    }
   }
+}
+
+/** Patches a native scalar and returns the value at the field's wire precision. */
+export function writeEditedField(
+  bytes: Uint8Array,
+  view: DataView,
+  { definition, byteOffset }: EditableField,
+  value: unknown,
+  options: FitParserOptions,
+): number | string {
+  const { name, rawType, type, size, littleEndian } = definition
+  if (
+    definition.array || definition.fDefNo === 253
+    || type === 'date_time' || type === 'local_date_time'
+    || name.includes('timestamp')
+    || name === 'device_type' || name === 'ant_id'
+  ) {
+    throw new TypeError('Field has no supported scalar edit')
+  }
+
+  if (rawType === 'string') {
+    if (typeof value !== 'string' || value.includes('\0')) {
+      throw new TypeError('Expected a string without NUL characters')
+    }
+    const encoded = FitEncoder.string(value)
+    if (encoded.length > size) {
+      throw new RangeError(`String including its terminator must fit in ${size} bytes`)
+    }
+    bytes.fill(0, byteOffset, byteOffset + size)
+    bytes.set(encoded, byteOffset)
+    if (readData(bytes, view, definition, byteOffset) !== value) {
+      throw new RangeError('String must be valid UTF-8')
+    }
+    return value
+  }
+
+  const width = baseTypeSize(rawType)
+  if (typeof rawType !== 'string' || width !== size) {
+    throw new TypeError('Field has no supported scalar wire type')
+  }
+
+  const unit = displayUnit(name, options)
+  const coordinate = type === 'sint32' && definition.units === 'semicircles'
+  const scale = baseTypeSize(type) && type !== 'enum' && type !== 'byte'
+    ? definition.scale
+    : undefined
+  const labels = FIT.types[type]
+  let raw: number
+  if (typeof value === 'string' && labels) {
+    const matches = Object.keys(labels).filter(key => labels[Number(key)] === value)
+    if (matches.length !== 1) {
+      throw new RangeError('Expected an unambiguous FIT enum label')
+    }
+    raw = Number(matches[0])
+  }
+  else if (typeof value === 'number' && Number.isFinite(value)) {
+    const base = unit ? (value - unit.offset) / unit.multiplier : value
+    raw = coordinate
+      ? base / FIT.scConst
+      : scale ? (base - (definition.offset ?? 0)) * scale : base
+  }
+  else {
+    throw new TypeError('Expected a finite number or a FIT enum label')
+  }
+
+  if (rawType === 'float32') {
+    view.setFloat32(byteOffset, raw, littleEndian)
+  }
+  else if (rawType === 'float64') {
+    view.setFloat64(byteOffset, raw, littleEndian)
+  }
+  else {
+    const signed = rawType.startsWith('sint')
+    const limit = 2 ** (width * 8 - (signed ? 1 : 0))
+    const minimum = signed ? -limit : 0
+    const maximum = limit - 1
+    const converted = coordinate || (scale && (scale !== 1 || definition.offset))
+      || (unit && (unit.multiplier !== 1 || unit.offset !== 0))
+    if (converted) {
+      const sentinel = invalidValueForType(rawType)
+      const firstValue = sentinel === minimum ? minimum + 1 : minimum
+      const lastValue = sentinel === maximum ? maximum - 1 : maximum
+      const boundary = raw < firstValue ? firstValue : raw > lastValue ? lastValue : undefined
+      if (boundary !== undefined) {
+        // Compare in display units at the boundary, where inverting the
+        // parser's conversion can introduce floating-point error.
+        if (value !== formatFieldValue(boundary, definition, options, {})) {
+          throw new RangeError('Value is outside the FIT integer range')
+        }
+        raw = boundary
+      }
+      raw = Math.round(raw)
+    }
+    if (!Number.isInteger(raw) || raw < minimum || raw > maximum) {
+      throw new RangeError('Value is outside the FIT integer range or precision')
+    }
+    if (width === 1) {
+      view.setUint8(byteOffset, raw)
+    }
+    else if (width === 2) {
+      view.setUint16(byteOffset, raw, littleEndian)
+    }
+    else {
+      view.setUint32(byteOffset, raw, littleEndian)
+    }
+  }
+
+  const written = readData(bytes, view, definition, byteOffset)
+  if (!Number.isFinite(written) || isInvalidValue(written, type) || isInvalidValue(written, rawType)) {
+    throw new RangeError('Value overflows the FIT field or encodes its missing-value sentinel')
+  }
+
+  const decoded = formatFieldValue(written, definition, options, {})
+  if (
+    typeof decoded !== typeof value
+    || (labels && decoded !== value)
+    || (typeof decoded === 'number' && !Number.isFinite(decoded))
+  ) {
+    throw new RangeError('Value cannot be represented as the requested FIT field')
+  }
+  return decoded
 }
 
 function resolveDeveloperFieldDefinition(
@@ -735,6 +871,7 @@ export function readRecord(
   dataView: DataView = new DataView(blob.buffer, blob.byteOffset, blob.byteLength),
   decoderState: DecoderState = {},
   dataEnd: number = dataView.byteLength,
+  trackEdits = false,
 ): {
   messageType: MessageName | 'definition' | ''
   nextIndex: number
@@ -746,6 +883,7 @@ export function readRecord(
   rawDeveloperFields?: RawDeveloperFieldValue[]
   unmappedFields?: RawFieldValue[]
   unmappedDeveloperFields?: RawDeveloperFieldValue[]
+  editableFields?: EditableFields
 } {
   if (startIndex < 0 || startIndex >= dataEnd) {
     throw recordError('Invalid FIT record bounds', startIndex)
@@ -909,7 +1047,7 @@ export function readRecord(
   }
 
   const layout = messageType.recordLayout
-  if (layout && !isCompressedTimestamp && !reservedHeaderCompatibility && supportsRecordLayout(options)) {
+  if (!trackEdits && layout && !isCompressedTimestamp && !reservedHeaderCompatibility && supportsRecordLayout(options)) {
     const nextIndex = startIndex + 1 + layout.size
     // Partial records must retain the existing per-field recovery behavior.
     if (nextIndex <= dataEnd && nextIndex <= dataView.byteLength && nextIndex <= blob.length) {
@@ -928,6 +1066,10 @@ export function readRecord(
   const fields: any = {}
   const message = getFitMessage(messageType.globalMessageNumber)
   const developerFieldDefs = messageType.developerFieldDefs ?? []
+  const editableFields: EditableFields | undefined = trackEdits && message.name
+    && message.name !== 'developer_data_id' && message.name !== 'field_description'
+    ? new Map()
+    : undefined
   const totalFieldCount = messageType.fieldDefs.length + developerFieldDefs.length
   const includeRawMessage = retainsRawMessage(options, messageType.globalMessageNumber)
   const includeRawDeveloperFields = options.includeRawDeveloperFields === true
@@ -994,6 +1136,12 @@ export function readRecord(
     ) {
       rawData[i] = data
       validFieldCount++
+      if (editableFields && isOutputFieldName(fDef.name)) {
+        const location = editableFields.has(fDef.name)
+          ? undefined
+          : { definition: fDef, byteOffset: readDataFromIndex }
+        editableFields.set(fDef.name, location)
+      }
       if (!isCompressedTimestamp && fDef.fDefNo === 253) {
         decoderState.lastTimestamp = typeof data === 'number' ? data : undefined
       }
@@ -1104,6 +1252,8 @@ export function readRecord(
     const field = fDef.name
     if (field !== 'unknown' && field !== '') {
       fields[field] = formatFieldValue(data, fDef, options, fields)
+      // A decoded developer value takes precedence over a native name.
+      editableFields?.delete(field)
     }
   }
 
@@ -1132,6 +1282,8 @@ export function readRecord(
   }
 
   if (validFieldCount > 0 && message.name === 'record' && options.elapsedRecordField) {
+    editableFields?.delete('elapsed_time')
+    editableFields?.delete('timer_time')
     fields.elapsed_time = ((fields.timestamp as any) - (startDate || 0)) / 1000
     fields.timer_time = fields.elapsed_time - pausedTime
   }
@@ -1228,6 +1380,7 @@ export function readRecord(
     message: fields,
     rawFields,
     rawDeveloperFields,
+    editableFields: editableFields?.size ? editableFields : undefined,
     unmappedFields: unmappedFields && unmappedFields.length > 0 ? unmappedFields : undefined,
     unmappedDeveloperFields: unmappedDeveloperFields && unmappedDeveloperFields.length > 0
       ? unmappedDeveloperFields
