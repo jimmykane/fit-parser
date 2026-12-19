@@ -464,6 +464,14 @@ parser consumes every developer field's declared byte size so later messages
 stay aligned. If a field description is not available yet, that value is
 omitted. Subsequent values are decoded by name once the description appears.
 
+## Saving edits
+
+Parse with `new FitParser({ editable: true })`, edit existing native scalar
+fields on the returned object, then call `parser.save(parsed)` on the same
+instance. Save returns new FIT bytes and preserves the surrounding messages.
+See the [encoding guide](https://jimmykane.github.io/fit-parser/documents/Encode_FIT_files.html#save-edits-to-a-parsed-fit-file)
+for limits and an example.
+
 ## Encoding
 
 `FitEncoder` writes FIT headers, message definitions, data messages, and CRCs.
