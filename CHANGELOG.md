@@ -1,5 +1,15 @@
 # Change Log
 
+## 7.1.0 - 2026-12-19
+
+### Added
+
+- Enable `editable: true` on `FitParser` to save edits to existing numeric, enum,
+  and string fields with `parser.save(parsed)`. Saving uses the original FIT bytes
+  to preserve message layout, unknown fields, developer data, and compressed
+  timestamps. Editable parsing validates the source structure and checksums, and
+  saving rejects unsupported edits.
+
 ## 7.0.0 - 2026-12-16
 
 ### Performance
