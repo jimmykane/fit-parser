@@ -434,7 +434,10 @@ function lookupUnit(
   unitsList: keyof FitOptions,
   unitName?: string,
 ): Unit<string>[string] | undefined {
-  return unitName ? (FIT.options[unitsList] as Unit<string>)[unitName] : undefined
+  const units = FIT.options[unitsList] as Unit<string>
+  return unitName && Object.prototype.hasOwnProperty.call(units, unitName)
+    ? units[unitName]
+    : undefined
 }
 
 function displayUnit(field: string, options: FitParserOptions): Unit<string>[string] | undefined {
@@ -590,14 +593,28 @@ export function writeEditedField(
     view.setFloat64(byteOffset, raw, littleEndian)
   }
   else {
-    const converted = coordinate || (scale && scale !== 1)
-      || (unit && (unit.multiplier !== 1 || unit.offset !== 0))
-    if (converted) {
-      raw = Math.round(raw)
-    }
     const signed = rawType.startsWith('sint')
     const limit = 2 ** (width * 8 - (signed ? 1 : 0))
-    if (!Number.isInteger(raw) || raw < (signed ? -limit : 0) || raw >= limit) {
+    const minimum = signed ? -limit : 0
+    const maximum = limit - 1
+    const converted = coordinate || (scale && (scale !== 1 || definition.offset))
+      || (unit && (unit.multiplier !== 1 || unit.offset !== 0))
+    if (converted) {
+      const sentinel = invalidValueForType(rawType)
+      const firstValue = sentinel === minimum ? minimum + 1 : minimum
+      const lastValue = sentinel === maximum ? maximum - 1 : maximum
+      const boundary = raw < firstValue ? firstValue : raw > lastValue ? lastValue : undefined
+      if (boundary !== undefined) {
+        // Compare in display units at the boundary, where inverting the
+        // parser's conversion can introduce floating-point error.
+        if (value !== formatFieldValue(boundary, definition, options, {})) {
+          throw new RangeError('Value is outside the FIT integer range')
+        }
+        raw = boundary
+      }
+      raw = Math.round(raw)
+    }
+    if (!Number.isInteger(raw) || raw < minimum || raw > maximum) {
       throw new RangeError('Value is outside the FIT integer range or precision')
     }
     if (width === 1) {
@@ -1363,7 +1380,7 @@ export function readRecord(
     message: fields,
     rawFields,
     rawDeveloperFields,
-    ...(editableFields?.size ? { editableFields } : {}),
+    editableFields: editableFields?.size ? editableFields : undefined,
     unmappedFields: unmappedFields && unmappedFields.length > 0 ? unmappedFields : undefined,
     unmappedDeveloperFields: unmappedDeveloperFields && unmappedDeveloperFields.length > 0
       ? unmappedDeveloperFields

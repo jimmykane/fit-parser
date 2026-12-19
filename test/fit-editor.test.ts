@@ -63,6 +63,27 @@ describe('editable FIT files', () => {
     expect((await strictParser.parseAsync(input.buffer)).records?.[0]?.heart_rate).toBe(120)
   })
 
+  it('rejects scaled values beyond the FIT range before rounding', async () => {
+    const parser = new FitParser({ editable: true })
+    const parsed = await parser.parseAsync(courseFile().buffer)
+    const record = parsed.records![0]
+
+    record.distance = -0.001
+    expect(() => parser.save(parsed)).toThrow(/distance.*range/)
+    record.distance = 42_949_672.941
+    expect(() => parser.save(parsed)).toThrow(/distance.*range/)
+    record.distance = 42_949_672.94
+    expect((await strictParser.parseAsync(parser.save(parsed).buffer)).records?.[0]?.distance).toBe(record.distance)
+  })
+
+  it('preserves base units when an unknown unit matches an inherited property', async () => {
+    const parser = new FitParser({ editable: true, lengthUnit: 'constructor' })
+    const parsed = await parser.parseAsync(courseFile().buffer)
+    expect(parsed.records![0].distance).toBe(1000)
+    parsed.records![0].distance = 2000
+    expect((await strictParser.parseAsync(parser.save(parsed).buffer)).records?.[0]?.distance).toBe(2000)
+  })
+
   it('updates big-endian bytes in a compressed record and preserves unknown and developer bytes', async () => {
     const head = new FitEncoder()
       .writeMessage(65000, [{ number: 7, size: 1, baseType: FitBaseType.Byte, value: 0xAD }])
