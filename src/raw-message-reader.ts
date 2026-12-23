@@ -1,3 +1,5 @@
+import { calculateFitCRC } from './fit-crc.js'
+
 const FIT_EPOCH_MS = 631065600000
 const FIT_BASE_TYPE_WIDTHS = new Map<number, number>([
   [0, 1],
@@ -19,15 +21,6 @@ const FIT_BASE_TYPE_WIDTHS = new Map<number, number>([
   [16, 8],
 ])
 const FIT_UNSIGNED_SCALAR_BASE_TYPES = new Set([0, 2, 4, 6, 10, 11, 12, 13])
-// Generate the eight-bit CRC-16/ARC lookup table once using the reflected polynomial 0xA001.
-const CRC_TABLE: number[] = []
-for (let byte = 0; byte < 256; byte++) {
-  let value = byte
-  for (let bit = 0; bit < 8; bit++) {
-    value = value & 1 ? (value >>> 1) ^ 0xA001 : value >>> 1
-  }
-  CRC_TABLE.push(value)
-}
 
 export type FitMessageReaderErrorCode
   = | 'invalid_input'
@@ -114,14 +107,6 @@ export class FitMessageReaderError extends Error {
     this.name = 'FitMessageReaderError'
     this.code = code
   }
-}
-
-function calculateCRC(bytes: Uint8Array): number {
-  let value = 0
-  for (let index = 0; index < bytes.length; index++) {
-    value = (value >>> 8) ^ CRC_TABLE[(value ^ bytes[index]) & 0xFF]
-  }
-  return value
 }
 
 /** Returns the five-bit FIT base-type identifier, or null for reserved/unknown values. */
@@ -320,11 +305,11 @@ export function readFitMessages(
   if (
     headerSize === 14
     && view.getUint16(12, true) !== 0
-    && calculateCRC(bytes.subarray(0, 12)) !== view.getUint16(12, true)
+    && calculateFitCRC(bytes.subarray(0, 12)) !== view.getUint16(12, true)
   ) {
     throw new FitMessageReaderError('invalid_crc')
   }
-  if (calculateCRC(bytes.subarray(0, dataEnd)) !== view.getUint16(dataEnd, true)) {
+  if (calculateFitCRC(bytes.subarray(0, dataEnd)) !== view.getUint16(dataEnd, true)) {
     throw new FitMessageReaderError('invalid_crc')
   }
 
