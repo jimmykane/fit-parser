@@ -1,5 +1,28 @@
 # Change Log
 
+## 7.2.0 - 2026-12-23
+
+### Performance
+
+- Share a mathematically generated 256-entry CRC-16/ARC lookup table between
+  the standalone FIT encoder and raw reader. Each checksum uses one lookup
+  per byte, with a specialized path for byte arrays.
+- In local Node.js benchmarks, raw-reader checksum calculation on 10 MiB took
+  about half the previous time. For a synthetic activity with 36,000 records,
+  encoder finalization took 76% less time and complete encoding took 26% less
+  time. Performance gains vary with the input and runtime.
+
+### Documentation
+
+- Record the CRC-16/ARC mathematical parameters, table derivation, and public
+  checksum reference vectors in the source and user guides.
+
+### Compatibility
+
+- Preserve byte-for-byte encoder output and raw-reader validation behavior.
+  Direct comparison of 55,286 FIT corpus inputs found identical checksums and
+  raw-reader outcomes. The existing encoder and raw-reader APIs remain compatible.
+
 ## 7.1.0 - 2026-12-19
 
 ### Added
