@@ -19,24 +19,15 @@ const FIT_BASE_TYPE_WIDTHS = new Map<number, number>([
   [16, 8],
 ])
 const FIT_UNSIGNED_SCALAR_BASE_TYPES = new Set([0, 2, 4, 6, 10, 11, 12, 13])
-const CRC_TABLE = [
-  0,
-  0xCC01,
-  0xD801,
-  0x1400,
-  0xF001,
-  0x3C00,
-  0x2800,
-  0xE401,
-  0xA001,
-  0x6C00,
-  0x7800,
-  0xB401,
-  0x5000,
-  0x9C01,
-  0x8801,
-  0x4400,
-]
+// Generate the four-bit CRC-16/ARC lookup table once using the reflected polynomial 0xA001.
+const CRC_TABLE: number[] = []
+for (let nibble = 0; nibble < 16; nibble++) {
+  let value = nibble
+  for (let bit = 0; bit < 4; bit++) {
+    value = value & 1 ? (value >>> 1) ^ 0xA001 : value >>> 1
+  }
+  CRC_TABLE.push(value)
+}
 
 export type FitMessageReaderErrorCode
   = | 'invalid_input'
