@@ -107,6 +107,10 @@ The encoder also provides:
 - `FitEncoder.toFitTimestamp(value)` for FIT timestamps.
 - `FitEncoder.calculateCRC(bytes)` for FIT-compatible CRC calculation.
 
+The encoder shares its generated CRC-16 lookup table with the standalone raw
+reader. See [Checksum references](raw-data.md#checksum-references) for the
+algorithm's parameters, derivation and reference test vectors.
+
 Scalar 64-bit values use `bigint`. Strings, numeric arrays, and other
 variable-length values use exact-size `Uint8Array` values. Invalid field
 definitions or numeric ranges throw before a partial message is written.

@@ -228,3 +228,17 @@ when using timestamps; a returned result does not imply that every timestamp
 could be interpreted. Issues can refer to unselected messages because the reader
 still traverses the full input. These errors/issues are separate from the semantic
 parser's record-position diagnostics described in [Handle errors](errors.md).
+
+## Checksum references
+
+The standalone raw reader and encoder share a CRC-16/ARC implementation. Its
+16-bit polynomial is `0x8005` (`0xA001` in reflected form), with input and output
+reflection, a zero initial value, and no final XOR. The project generates all
+256 lookup entries once by applying the encoder's bitwise recurrence to each
+possible byte. The encoder's regression test verifies the standard check value
+`0xBB3D` for the ASCII string `123456789`.
+
+The [CRC RevEng catalogue](https://reveng.sourceforge.io/crc-catalogue/16.htm#crc.cat.crc-16-arc)
+records the algorithm parameters and independent reference vectors used to
+verify the implementation. For a mathematical specification and additional
+examples, see AUTOSAR's [Specification of CRC Routines, §7.2.2.2](https://www.autosar.org/fileadmin/standards/R24-11/CP/AUTOSAR_CP_SWS_CRCLibrary.pdf#page=23).

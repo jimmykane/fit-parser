@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import FitParser, { FitBaseType, FitEncoder, readFitMessages } from '../src/fit-parser.js'
 
 describe('FitEncoder', () => {
+  it('matches the standard CRC-16/ARC check vector for byte arrays and views', () => {
+    // https://reveng.sourceforge.io/crc-catalogue/16.htm#crc.cat.crc-16-arc
+    const bytes = new TextEncoder().encode('0123456789')
+    const check = bytes.subarray(1)
+
+    expect(FitEncoder.calculateCRC(check)).toBe(0xBB3D)
+    expect(FitEncoder.calculateCRC(Array.from(check))).toBe(0xBB3D)
+    expect(FitEncoder.calculateCRC([])).toBe(0)
+  })
+
   it('writes an integrity-checked FIT Course that FitParser can parse', async () => {
     const encoder = new FitEncoder()
     const startTime = FitEncoder.toFitTimestamp(

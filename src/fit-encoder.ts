@@ -1,3 +1,5 @@
+import { calculateFitCRCFromArrayLike } from './fit-crc.js'
+
 const FIT_HEADER_SIZE = 14
 const FIT_EPOCH_MS = 631065600000
 const UINT8_MAX = 0xFF
@@ -177,15 +179,7 @@ export class FitEncoder {
 
   /** Computes the FIT CRC-16 for the supplied byte values. */
   static calculateCRC(bytes: ArrayLike<number>): number {
-    let crc = 0
-    for (let index = 0; index < bytes.length; index++) {
-      let value = crc ^ bytes[index]
-      for (let bit = 0; bit < 8; bit++) {
-        value = value & 1 ? (value >>> 1) ^ 0xA001 : value >>> 1
-      }
-      crc = value
-    }
-    return crc
+    return calculateFitCRCFromArrayLike(bytes)
   }
 
   private validateMessage(
