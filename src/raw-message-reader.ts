@@ -19,11 +19,11 @@ const FIT_BASE_TYPE_WIDTHS = new Map<number, number>([
   [16, 8],
 ])
 const FIT_UNSIGNED_SCALAR_BASE_TYPES = new Set([0, 2, 4, 6, 10, 11, 12, 13])
-// Generate the four-bit CRC-16/ARC lookup table once using the reflected polynomial 0xA001.
+// Generate the eight-bit CRC-16/ARC lookup table once using the reflected polynomial 0xA001.
 const CRC_TABLE: number[] = []
-for (let nibble = 0; nibble < 16; nibble++) {
-  let value = nibble
-  for (let bit = 0; bit < 4; bit++) {
+for (let byte = 0; byte < 256; byte++) {
+  let value = byte
+  for (let bit = 0; bit < 8; bit++) {
     value = value & 1 ? (value >>> 1) ^ 0xA001 : value >>> 1
   }
   CRC_TABLE.push(value)
@@ -118,9 +118,8 @@ export class FitMessageReaderError extends Error {
 
 function calculateCRC(bytes: Uint8Array): number {
   let value = 0
-  for (const byte of bytes) {
-    value = (value >>> 4) ^ CRC_TABLE[value & 15] ^ CRC_TABLE[byte & 15]
-    value = (value >>> 4) ^ CRC_TABLE[value & 15] ^ CRC_TABLE[byte >>> 4]
+  for (let index = 0; index < bytes.length; index++) {
+    value = (value >>> 8) ^ CRC_TABLE[(value ^ bytes[index]) & 0xFF]
   }
   return value
 }
