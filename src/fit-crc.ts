@@ -1,4 +1,7 @@
-// Generate the eight-bit CRC-16/ARC lookup table once using the reflected polynomial 0xA001.
+// CRC-16/ARC parameters and reference check vector (0xBB3D for ASCII "123456789"):
+// https://reveng.sourceforge.io/crc-catalogue/16.htm#crc.cat.crc-16-arc
+// Derive the table once from the encoder's bitwise recurrence using polynomial
+// 0x8005 reflected to 0xA001, with a zero initial value and no final XOR.
 const CRC_TABLE: number[] = []
 for (let byte = 0; byte < 256; byte++) {
   let value = byte

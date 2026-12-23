@@ -3,6 +3,7 @@ import FitParser, { FitBaseType, FitEncoder, readFitMessages } from '../src/fit-
 
 describe('FitEncoder', () => {
   it('matches the standard CRC-16/ARC check vector for byte arrays and views', () => {
+    // https://reveng.sourceforge.io/crc-catalogue/16.htm#crc.cat.crc-16-arc
     const bytes = new TextEncoder().encode('0123456789')
     const check = bytes.subarray(1)
 
