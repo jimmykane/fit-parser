@@ -6,6 +6,7 @@
 
 ## Pull requests
 
+- Link issue-related PRs using ordinary references for partial or staged work. On a PR targeting the default branch `main`, use `Closes #123` for each fully completed linked issue whose acceptance checks passed and whose agreed delivery milestone is the merge. Leave issues awaiting publication, downstream validation, or other work open with an ordinary reference. Verify native closure after the authorized merge; direct issue-state changes require owner authorization.
 - When mentioning a pull request number in a reply to the user, always include the pull request's title alongside the number.
 
 ## Garmin FIT SDK and profile changes
