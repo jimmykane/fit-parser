@@ -25,7 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test -- --coverage
-      - run: npm run lint
+      - run: npm run lint -- --concurrency 2
         if: matrix.node-version == '25.x'
       - run: npm run type-check
         if: matrix.node-version == '25.x'
